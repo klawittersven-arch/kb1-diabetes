@@ -4,7 +4,10 @@
  *   1. Die Lehrkraft startet auf fortschritt.html einen Raum:  POST /api/raum
  *      → { raum: '4821', schluessel: '…' }   (der Schlüssel bleibt im Browser der Lehrkraft)
  *   2. Die Handys melden ihren Stand:                          POST /api/melden
- *      { raum, geraeteId, name, seite, geloest, gesamt, status }
+ *      { raum, geraeteId, name, seite, geloest, gesamt, status, bestaetigt? }
+ *      Gibt es den Namen im Raum schon (anderes Handy) → 409 { grund: 'name', vorhanden }.
+ *      Mit bestaetigt („Das bin ich“) meldet dieses Handy künftig in den vorhandenen Eintrag.
+ *      Der Stand einer Übung geht nie zurück (erneut geöffnet → bleibt fertig).
  *   3. Die Beamer-Seite fragt alle paar Sekunden ab:           GET  /api/stand?raum=…&schluessel=…
  *   4. Moderation (nur mit Schlüssel):                         POST /api/entfernen, POST /api/leeren
  *
@@ -75,7 +78,7 @@ export function meldungPruefen(d) {
   if (!RAUM_MUSTER.test(raum) || !ID_MUSTER.test(geraeteId) || !SEITE_MUSTER.test(seite)) return null;
   if (name.length < 2 || name.length > 20 || !NAME_MUSTER.test(name)) return null;
   if (gesamt === null || geloest === null || geloest > gesamt || !status) return null;
-  return { raum, geraeteId, name, seite, geloest, gesamt, status };
+  return { raum, geraeteId, name, seite, geloest, gesamt, status, bestaetigt: d.bestaetigt === true };
 }
 
 function gleich(a, b) {
@@ -152,7 +155,8 @@ export default {
 /* Ein Raum = ein Durable Object. Schlüssel im Speicher:
  *   meta          { schluessel, angelegt, laeuftAb }
  *   g:<geraeteId> { name, seiten: { <seite>: { geloest, gesamt, status, um } }, um }
- *   x:<geraeteId> true   (von der Lehrkraft entfernt – weitere Meldungen werden abgelehnt) */
+ *   x:<geraeteId> true   (von der Lehrkraft entfernt – weitere Meldungen werden abgelehnt)
+ *   a:<geraeteId> <geraeteId>   (zweites Handy/zweiter Browser derselben Person → meldet in diesen Eintrag) */
 export class Raum extends DurableObject {
   async gueltigeMeta() {
     const meta = await this.ctx.storage.get('meta');
@@ -173,17 +177,37 @@ export class Raum extends DurableObject {
   async melden(m) {
     if (!(await this.gueltigeMeta())) return { ok: false, grund: 'unbekannt' };
     if (await this.ctx.storage.get('x:' + m.geraeteId)) return { ok: false, grund: 'entfernt' };
-    const schl = 'g:' + m.geraeteId;
+    // zweites Handy derselben Person („Das bin ich“) → in den vorhandenen Eintrag melden
+    const id = (await this.ctx.storage.get('a:' + m.geraeteId)) || m.geraeteId;
+    if (id !== m.geraeteId && await this.ctx.storage.get('x:' + id)) return { ok: false, grund: 'entfernt' };
+    let schl = 'g:' + id;
     let eintrag = await this.ctx.storage.get(schl);
     if (!eintrag) {
-      const anzahl = (await this.ctx.storage.list({ prefix: 'g:' })).size;
-      if (anzahl >= MAX_GERAETE) return { ok: false, grund: 'voll' };
-      eintrag = { name: m.name, seiten: {} };
+      const alle = await this.ctx.storage.list({ prefix: 'g:' });
+      // Gleicher Name auf einem anderen Handy (zweiter Browser, Scanner-App …): erst nachfragen
+      const klein = m.name.toLocaleLowerCase('de');
+      let anderer = null;
+      for (const [k, v] of alle) if (String(v.name).toLocaleLowerCase('de') === klein) { anderer = k.slice(2); break; }
+      if (anderer && !m.bestaetigt) return { ok: false, grund: 'name', vorhanden: alle.get('g:' + anderer).name };
+      if (anderer) {
+        await this.ctx.storage.put('a:' + m.geraeteId, anderer);
+        schl = 'g:' + anderer;
+        eintrag = alle.get(schl);
+      } else {
+        if (alle.size >= MAX_GERAETE) return { ok: false, grund: 'voll' };
+        eintrag = { name: m.name, seiten: {} };
+      }
     }
     if (!eintrag.seiten[m.seite] && Object.keys(eintrag.seiten).length >= MAX_SEITEN) return { ok: false, grund: 'ungueltig' };
     const jetzt = Date.now();
-    eintrag.name = m.name;
-    eintrag.seiten[m.seite] = { geloest: m.geloest, gesamt: m.gesamt, status: m.status, um: jetzt };
+    if (schl === 'g:' + m.geraeteId) eintrag.name = m.name;   // zweites Handy ändert den Namen nicht
+    // Der Stand einer Übung geht nie zurück: Wer fertig war und die Übung neu öffnet (0 von n), bleibt fertig.
+    const alt = eintrag.seiten[m.seite];
+    if (alt && alt.gesamt === m.gesamt && (alt.geloest > m.geloest || (alt.status !== 'arbeitet' && m.status === 'arbeitet'))) {
+      alt.um = jetzt;
+    } else {
+      eintrag.seiten[m.seite] = { geloest: m.geloest, gesamt: m.gesamt, status: m.status, um: jetzt };
+    }
     eintrag.um = jetzt;
     await this.ctx.storage.put(schl, eintrag);
     return { ok: true };
