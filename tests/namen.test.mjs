@@ -26,5 +26,23 @@ pruefe(e.ok && (await r.stand('S'.repeat(24))).geraete.length === 2, 'andere Len
 await r.entfernen('S'.repeat(24), 'geraet111');
 e = await mel({ geraeteId: 'geraet222', name: 'lena', seite: 'ueb2', geloest: 4, gesamt: 5, status: 'arbeitet' });
 pruefe(!e.ok && e.grund === 'entfernt', 'entfernt: auch das zweite Handy meldet nicht mehr');
+// Zeitpunkt „fertig“ (Reihenfolge der Siegeremojis am Beamer): bleibt beim erneuten Melden erhalten
+const S = 'S'.repeat(24);
+const melF = (o) => r.melden(Object.assign({ raum: '1234', geraeteId: 'geraet444', name: 'Tom', seite: 'ueb1', geloest: 6, gesamt: 6, status: 'fertig' }, o));
+await melF({ geloest: 5, status: 'arbeitet' });
+pruefe(!(await storage.get('g:geraet444')).seiten.ueb1.fertig, 'arbeitet → noch kein Zeitpunkt „fertig“');
+await melF({});
+const f1 = (await storage.get('g:geraet444')).seiten.ueb1.fertig;
+await new Promise((x) => setTimeout(x, 15));
+await melF({});
+await melF({ geloest: 0, status: 'arbeitet' });
+const s1 = (await storage.get('g:geraet444')).seiten.ueb1;
+pruefe(f1 > 0 && s1.fertig === f1 && s1.um > f1 && (await r.stand(S)).geraete.some((g) => g.seiten.ueb1 && g.seiten.ueb1.fertig === f1),
+  '„fertig“-Zeitpunkt bleibt beim erneuten Melden und Neuöffnen gleich (um läuft weiter)');
+await melF({ geraeteId: 'geraet555', name: 'Ida', status: 'durchklicken' });
+const d1 = (await storage.get('g:geraet555')).seiten.ueb1.fertig;
+await new Promise((x) => setTimeout(x, 15));
+await melF({ geraeteId: 'geraet555', name: 'Ida' });
+pruefe((await storage.get('g:geraet555')).seiten.ueb1.fertig > d1, 'nach ⚠ ehrlich fertig → neuer Zeitpunkt „fertig“');
 console.log(`${ok} Prüfungen bestanden, ${nok} fehlgeschlagen`);
 process.exit(nok ? 1 : 0);

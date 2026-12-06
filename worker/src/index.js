@@ -154,7 +154,9 @@ export default {
 
 /* Ein Raum = ein Durable Object. Schlüssel im Speicher:
  *   meta          { schluessel, angelegt, laeuftAb }
- *   g:<geraeteId> { name, seiten: { <seite>: { geloest, gesamt, status, um } }, um }
+ *   g:<geraeteId> { name, seiten: { <seite>: { geloest, gesamt, status, um, fertig? } }, um }
+ *                 fertig = Zeitpunkt, an dem die Seite zum ersten Mal mit diesem Status (fertig/durchklicken) gemeldet wurde
+ *                 (für die Reihenfolge der Siegeremojis am Beamer)
  *   x:<geraeteId> true   (von der Lehrkraft entfernt – weitere Meldungen werden abgelehnt)
  *   a:<geraeteId> <geraeteId>   (zweites Handy/zweiter Browser derselben Person → meldet in diesen Eintrag) */
 export class Raum extends DurableObject {
@@ -206,7 +208,11 @@ export class Raum extends DurableObject {
     if (alt && alt.gesamt === m.gesamt && (alt.geloest > m.geloest || (alt.status !== 'arbeitet' && m.status === 'arbeitet'))) {
       alt.um = jetzt;
     } else {
-      eintrag.seiten[m.seite] = { geloest: m.geloest, gesamt: m.gesamt, status: m.status, um: jetzt };
+      const neu = { geloest: m.geloest, gesamt: m.gesamt, status: m.status, um: jetzt };
+      if (m.status !== 'arbeitet') {
+        neu.fertig = (alt && alt.gesamt === m.gesamt && alt.status === m.status && alt.fertig) || jetzt;
+      }
+      eintrag.seiten[m.seite] = neu;
     }
     eintrag.um = jetzt;
     await this.ctx.storage.put(schl, eintrag);
